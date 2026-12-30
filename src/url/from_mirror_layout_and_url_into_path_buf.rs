@@ -21,18 +21,6 @@ use std::path::PathBuf;
 /// Segments are not percent-decoded, and unsafe characters become `_`, so a
 /// URL can never write outside `root`.
 pub fn from_mirror_layout_and_url_into_path_buf(layout: &MirrorLayout, url: &Url) -> PathBuf {
-    let mut out = layout.root.clone();
-    if layout.host_directories && !layout.no_directories {
-        // The port is added before the name is made safe, so a long host
-        // name with a port is still cut to a safe length (found by fuzzing).
-        let host = url.host_str().unwrap_or("unknown-host");
-        let host = match url.port() {
-            Some(port) => from_str_into_safe_segment(&format!("{host}_{port}")),
-            None => from_str_into_safe_segment(host),
-        };
-        out.push(host);
-    }
-
     let (segments, file) = from_url_and_default_page_into_dir_segments_and_file_name(url, &layout.default_page);
     let mut file = from_str_into_safe_segment(&file);
     if let Some(query) = url.query() {
@@ -48,13 +36,23 @@ pub fn from_mirror_layout_and_url_into_path_buf(layout: &MirrorLayout, url: &Url
         segments.iter().skip(layout.cut_dirs).map(|s| from_str_into_safe_segment(s)).collect()
     };
     parts.push(file);
-    // web-mirror keeps its own files in `root/.web-mirror/`. With host
-    // directories every URL is under `root/<host>/`, so it cannot clash; without
-    // them, a site's own `/.web-mirror/...` is renamed so it can never
-    // overwrite web-mirror's files.
-    if (!layout.host_directories || layout.no_directories) && parts[0] == crate::disk::saved_record::STATE_DIR {
+    if layout.host_directories && !layout.no_directories {
+        // The port is added before the name is made safe, so a long host
+        // name with a port is still cut to a safe length (found by fuzzing).
+        let host = url.host_str().unwrap_or("unknown-host");
+        let host = match url.port() {
+            Some(port) => from_str_into_safe_segment(&format!("{host}_{port}")),
+            None => from_str_into_safe_segment(host),
+        };
+        parts.insert(0, host);
+    }
+    // web-mirror keeps its own files in `root/.web-mirror/`, so a URL whose first
+    // name is that, a host or a path, is renamed and can never overwrite them.
+    // Case is ignored because some file systems ignore it (found by fuzzing).
+    if parts[0].eq_ignore_ascii_case(crate::disk::saved_record::STATE_DIR) {
         parts[0].insert(0, '_');
     }
+    let mut out = layout.root.clone();
     out.extend(parts);
     out
 }
@@ -112,6 +110,10 @@ mod tests {
         let l = MirrorLayout { host_directories: false, cut_dirs: 1, ..layout() };
         assert_eq!(p(&l, "https://h/a/.web-mirror/saved.tsv"), PathBuf::from("out/_.web-mirror/saved.tsv"));
         assert_eq!(p(&layout(), "https://h/.web-mirror/saved.tsv"), PathBuf::from("out/h/.web-mirror/saved.tsv"));
+        // A host can have the name too.
+        assert_eq!(p(&layout(), "http://.web-mirror/x.pdf"), PathBuf::from("out/_.web-mirror/x.pdf"));
+        let l = MirrorLayout { host_directories: false, ..layout() };
+        assert_eq!(p(&l, "https://h/.Web-Mirror/x.pdf"), PathBuf::from("out/_.Web-Mirror/x.pdf"));
     }
 
     #[test]
