@@ -19,10 +19,13 @@ pub static COMMAND_OS: LazyLock<OsString> = LazyLock::new(|| {
         .expect("run cargo build");
     assert!(status.success(), "cargo build failed");
     let exe = std::env::current_exe().expect("current_exe");
-    exe.parent()
-        .and_then(|deps| deps.parent())
-        .expect("target profile directory")
-        .join(env!("CARGO_PKG_NAME"))
+    // Where the test executable sits below the profile directory depends on the
+    // Cargo version, so look upward for the program.
+    let name = format!("{}{}", env!("CARGO_PKG_NAME"), std::env::consts::EXE_SUFFIX);
+    exe.ancestors()
+        .map(|dir| dir.join(&name))
+        .find(|path| path.is_file())
+        .expect("web-mirror in the target profile directory")
         .into_os_string()
 });
 
